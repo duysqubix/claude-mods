@@ -4,7 +4,7 @@
     "name": "duysqubix"
   },
   "metadata": {
-    "description": "Claude Code mods by duysqubix: recap-box and roadmap-keeper, installed from one place"
+    "description": "Claude Code mods by duysqubix: recap-box, roadmap-keeper and heartbeat, installed from one place"
   },
   "plugins": [
     {
@@ -16,6 +16,11 @@
       "name": "roadmap-keeper",
       "source": "./plugins/roadmap-keeper",
       "description": "Reminds the agent to update a project's roadmap pages after commits, pull requests and closed beads"
+    },
+    {
+      "name": "heartbeat",
+      "source": "./plugins/heartbeat",
+      "description": "A colored frame above the prompt that says whether the session is working, quiet, stuck, failed or waiting on you"
     }
   ]
 }

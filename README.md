@@ -6,6 +6,7 @@ Claude Code mods in one place. Each mod is a folder under [`plugins/`](plugins),
 | --- | --- |
 | [recap-box](plugins/recap-box) | A small box beside the transcript: a short title for the chat, the stage of the work, what is happening now and the session's goal, in plain words. |
 | [roadmap-keeper](plugins/roadmap-keeper) | Reminds the agent to update a project's roadmap pages after commits, pull requests and closed beads. |
+| [heartbeat](plugins/heartbeat) | A colored frame above the prompt that says whether the session is working, quiet, stuck, failed or waiting on you. Its seconds stop when the session freezes. |
 
 ## Install
 
@@ -36,7 +37,8 @@ Put this in `~/.claude/settings.json`. Claude Code ignores `autoUpdate` in proje
 },
 "enabledPlugins": {
   "recap-box@claude-mods": true,
-  "roadmap-keeper@claude-mods": true
+  "roadmap-keeper@claude-mods": true,
+  "heartbeat@claude-mods": true
 }
 ```
 

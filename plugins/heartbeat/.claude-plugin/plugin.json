@@ -1,0 +1,6 @@
+{
+  "name": "heartbeat",
+  "version": "0.1.0",
+  "author": { "name": "duysqubix" },
+  "description": "A colored frame above the prompt that says whether the session is working, quiet, stuck, failed or waiting on you, with a counter that stops when the session freezes"
+}
