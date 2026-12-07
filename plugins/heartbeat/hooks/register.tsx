@@ -89,7 +89,8 @@ function look(now: number): Look | null {
   // How long since `at`; a time the next tick has not stamped yet (0) is now.
   const since = (at: number | undefined) => now - (at || now)
   const isBusy = (id: string) => [...tools.values()].some(t => t.agentId === id)
-  const stuck = helpers.find(a => !isBusy(a.id) && since(seen.get(a.id)) >= HELPER_STUCK_MS)
+  // Only a helper mid-turn can stall; one `waiting` is held on a job of its own and may rightly be silent.
+  const stuck = helpers.find(a => a.status === 'running' && !isBusy(a.id) && since(seen.get(a.id)) >= HELPER_STUCK_MS)
   const stuckLook = (a: AgentInfo): Look => ({ color: 'purple', word: 'STUCK', text: `${named(a)} silent for ${span(since(seen.get(a.id)))}` })
   const tool = [...tools.values()].filter(t => t.name !== 'Agent').sort((a, b) => since(b.at) - since(a.at))[0]
   const waiting = tool && ASKS_YOU[tool.name]
@@ -144,7 +145,8 @@ async function tick($: EngineInterface) {
   if (asking) asking.at ||= now
   if (ended) ended.at ||= now
   const list = await $.agent.list().catch(() => [])
-  helpers = list.filter(a => a.kind === 'local_agent' && !a.spawnedBy && (a.status === 'running' || a.status === 'waiting'))
+  // Subagents and teammates alike; a teammate between turns is idle, so it drops out until a message wakes it.
+  helpers = list.filter(a => !a.spawnedBy && (a.status === 'running' || a.status === 'waiting'))
   for (const a of helpers) if (!seen.has(a.id)) seen.set(a.id, now)
   const fell = failed ? undefined : list.find(a => a.status === 'failed' && seen.has(a.id) && !known.has(a.id))
   if (fell) failed = { agent: fell, at: now }
@@ -235,10 +237,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The main loop stopped: what still runs in the background, the jobs it left.
+  // The main loop stopped: what still runs in the background, the jobs it left. Claude Code lists a teammate there as
+  // running even between turns, idle until a message wakes it, so a teammate counts as a helper (see tick), not a job.
   // ponytail: a job that ends without waking the session leaves the count stale until the next turn.
   on('classic.Stop', async ($, e, next) => {
-    background = e.background_tasks?.length ?? 0
+    background = (e.background_tasks ?? []).filter(t => t.type !== 'teammate').length
 
     return next(e)
   })

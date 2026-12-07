@@ -16,7 +16,7 @@ const END: TurnCompleteInput = { answer: '', durationMs: 0, isAborted: false, tu
 const STEP: TurnStepResult = { turnId: 't1', index: 0, answer: 'hi', toolUses: [], stopReason: 'end_turn', usage: null }
 
 // A helper agent as the engine lists it; a test names only the fields it looks at.
-const agent = (a: Pick<AgentInfo, 'id' | 'description' | 'status'>): AgentInfo => ({
+const agent = (a: Pick<AgentInfo, 'id' | 'description' | 'status'> & Partial<AgentInfo>): AgentInfo => ({
   type: 'general-purpose',
   kind: 'local_agent',
   taskStatus: 'running',
@@ -233,6 +233,47 @@ test('a helper silent for 5 minutes turns the frame purple, and one that fails t
   await $.prompt.submit({ text: 'ok', wait: false, origin: { kind: 'composer' } })
   await clock.advance(1_000)
   expect(await frame($)).toBeUndefined()
+})
+
+test('a teammate is a helper while it works and nothing between turns, never a background job', async ($, on) => {
+  const clock = mock.clock(on)
+  const mate = (status: AgentInfo['status']) =>
+    agent({ id: 'm1', description: 'fix the stage hold', status, kind: 'in_process_teammate', type: 'teammate', taskStatus: 'running' })
+  const agents = [mate('idle')]
+  engine(on, agents)
+  await start($, clock)
+  await $.turn.complete({ ...END, answer: 'Done.' })
+  // Claude Code lists a teammate between turns as a running task, next to a real job.
+  await $.classic.Stop({
+    stop_hook_active: false,
+    last_assistant_message: 'Done.',
+    background_tasks: [
+      { id: 't1', type: 'teammate', status: 'running', description: 'fix the stage hold' },
+      { id: 'b1', type: 'shell', status: 'running', description: 'npm test' },
+    ],
+  })
+  await clock.advance(1_000)
+  expect(await frame($)).toEqual({ text: '● WAITING  on 1 background job · you can type · 0s', color: GREEN })
+
+  // The next turn ends with the shell done and the teammate still between turns.
+  await $.turn.start({ text: 'and now?', turnId: 't2' })
+  await $.turn.complete({ ...END, answer: 'Done.' })
+  await $.classic.Stop({
+    stop_hook_active: false,
+    last_assistant_message: 'Done.',
+    background_tasks: [{ id: 't1', type: 'teammate', status: 'running', description: 'fix the stage hold' }],
+  })
+  await clock.advance(1_000)
+  expect(await frame($)).toEqual({ text: '● YOUR TURN  finished 0s ago · nothing running', color: GRAY })
+
+  agents.splice(0, 1, mate('running'))
+  await clock.advance(1_000)
+  expect(await frame($)).toEqual({ text: '● WORKING  1 helper working · you can type · last sign of life 0s ago', color: GREEN })
+
+  // Held on a background job of its own, a quiet teammate waits; it is not stuck.
+  agents.splice(0, 1, mate('waiting'))
+  await clock.advance(300_000)
+  expect(await frame($)).toEqual({ text: '● WORKING  1 helper working · you can type · last sign of life 5m 00s ago', color: GREEN })
 })
 
 test('/heartbeat off hides the frame for later sessions too, and /heartbeat on brings it back', async ($, on) => {

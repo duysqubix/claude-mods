@@ -4,11 +4,11 @@ A colored frame right above the prompt that says whether the session is still wo
 
 | Frame | When |
 | --- | --- |
-| **WORKING** (green) | Claude is running a tool, streaming a reply, or has shown a sign of life in the last 45 seconds. Also while helpers run on after Claude stopped. |
+| **WORKING** (green) | Claude is running a tool, streaming a reply, or has shown a sign of life in the last 45 seconds. Also while helpers (subagents or teammates) run on after Claude stopped. |
 | **WAITING** (green) | Claude stopped, but background jobs it started are still running. |
 | **QUIET** (amber) | Claude is running but nothing new has happened for 45 seconds. |
 | **STOPPED** (amber) | Claude's last reply said it would carry on, but nothing is running. Type "continue". |
-| **STUCK** (purple) | Nothing at all for 3 minutes while running, or a helper silent for 5 minutes. |
+| **STUCK** (purple) | Nothing at all for 3 minutes while running, or a helper silent for 5 minutes in the middle of a turn. |
 | **FAILED** (red) | The turn ended on an API error, the model refused, or a helper failed. It stays red until you write. |
 | **YOUR TURN** (gray) | Claude finished, or is waiting on your answer to a question or plan. |
 
@@ -26,3 +26,4 @@ Nothing shows before the first turn. The frame only warns; it never types "conti
 
 - To see every tool start and end, heartbeat hooks every tool call. Claude Code then keeps a slow web fetch or web search in the foreground instead of moving it to the background.
 - While a permission prompt is open, Claude Code draws the prompt in the frame's place.
+- WAITING counts the background jobs Claude Code listed when Claude last stopped. A job that ends without waking Claude, such as one a helper started, stays counted until Claude's next turn; any message clears it. A teammate waiting for a message is not a job.
