@@ -1,0 +1,14 @@
+{
+  "name": "setup-check",
+  "version": "0.1.0",
+  "author": { "name": "duysqubix" },
+  "description": "A line above the prompt when this computer is out of step with your setup repo: changes not committed or pushed, commits to pull, plugins not installed. It only warns; /setup-check gives the commands that fix it",
+  "userConfig": {
+    "repo": {
+      "type": "string",
+      "title": "Setup repo",
+      "description": "The folder of this computer's clone of your setup repo. Where it is missing, setup-check shows nothing.",
+      "default": "~/.repos/ai-setup"
+    }
+  }
+}
