@@ -82,6 +82,16 @@ const stop = async ($: Engine, clock: MockClock, answer: string, background = 0)
   await clock.advance(1_000)
 }
 
+// A turn of the main loop sends a message `to` someone, then ends with this answer and nothing left running.
+const send = async ($: Engine, clock: MockClock, release: () => void, to: string, answer: string) => {
+  await $.turn.start({ text: 'ask about the view', turnId: 't1' })
+  const sent = $.tool.call({ tool: 'SendMessage', to, summary: 'ask about the GL view', message: 'Is the GL view live?' })
+  await clock.advance(1_000)
+  release()
+  await sent
+  await stop($, clock, answer)
+}
+
 test('nothing shows before the first turn', async ($, on) => {
   const clock = mock.clock(on)
   engine(on)
@@ -274,6 +284,49 @@ test('a teammate is a helper while it works and nothing between turns, never a b
   agents.splice(0, 1, mate('waiting'))
   await clock.advance(300_000)
   expect(await frame($)).toEqual({ text: '● WORKING  1 helper working · you can type · last sign of life 5m 00s ago', color: GREEN })
+})
+
+test('a turn that ends after messaging another session waits on its reply, not STOPPED, and turns amber after an hour', async ($, on) => {
+  const clock = mock.clock(on)
+  const { release } = engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await send($, clock, release, 'DWH Agent Main', 'Asked DWH Agent Main about the view. I’ll continue when it replies.')
+  expect(await frame($)).toEqual({ text: '● WAITING  on a reply from DWH Agent Main · you can type · 0s', color: GREEN })
+  await clock.advance(292_000)
+  expect((await frame($))?.text).toBe('● WAITING  on a reply from DWH Agent Main · you can type · 4m 52s')
+
+  await clock.advance(3_307_000)
+  expect((await frame($))?.color).toBe(GREEN)
+  await clock.advance(1_000)
+  expect(await frame($)).toEqual({ text: '● WAITING  no reply from DWH Agent Main in 1h 00m · you can type', color: AMBER })
+})
+
+test('the reply’s turn ends the wait, and a later turn that messages nobody is judged as before', async ($, on) => {
+  const clock = mock.clock(on)
+  const { release } = engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await send($, clock, release, 'DWH Agent Main [3f2a]', 'Sent. I’ll continue when it replies.')
+  expect((await frame($))?.text).toBe('● WAITING  on a reply from DWH Agent Main · you can type · 0s')
+
+  // Another session's message starts a turn of its own.
+  await $.turn.start({ text: 'Another Claude session sent a message: the view is live.', turnId: 't2' })
+  await clock.advance(1_000)
+  expect(await frame($)).toEqual({ text: '● WORKING  last sign of life 0s ago', color: GREEN })
+  await stop($, clock, 'The view is live. Next I will run the tests.')
+  expect(await frame($)).toEqual({ text: '● STOPPED  said it would carry on, but nothing is running · 0s ago · type “continue”', color: AMBER })
+})
+
+test('a message to a helper or teammate of this session is not a wait on another session', async ($, on) => {
+  const clock = mock.clock(on)
+  const { release } = engine(on, [
+    agent({ id: 'a1', description: 'check the south pad', status: 'completed' }),
+    agent({ id: 'm1', name: 'fixer', description: 'fix the stage hold', status: 'idle', kind: 'in_process_teammate', type: 'teammate' }),
+  ])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (const to of ['fixer', 'a1']) {
+    await send($, clock, release, to, 'Asked for stage 3 too. I’ll continue when it replies.')
+    expect(await frame($)).toEqual({ text: '● STOPPED  said it would carry on, but nothing is running · 0s ago · type “continue”', color: AMBER })
+  }
 })
 
 test('/heartbeat off hides the frame for later sessions too, and /heartbeat on brings it back', async ($, on) => {

@@ -3,12 +3,14 @@ import type { AgentInfo, EngineInterface, Register, Timer } from 'claude-code'
 // heartbeat: a colored frame right above the prompt that says whether the session is working, quiet, stuck, failed or
 // waiting on you. Its counter ticks every second, so a frozen session shows itself: a frame whose seconds stop.
 
-// How long a running session may go without a sign of life before the frame turns amber, then purple, and how long a
-// helper may go silent before it counts as stuck.
+// How long a running session may go without a sign of life before the frame turns amber, then purple, how long a
+// helper may go silent before it counts as stuck, and how long another session may take to reply before the wait on it
+// turns amber.
 // ponytail: fixed limits; tune them after a week of use, and make them /heartbeat settings if they need to vary.
 const QUIET_MS = 45_000
 const STUCK_MS = 180_000
 const HELPER_STUCK_MS = 300_000
+const REPLY_MS = 3_600_000
 // Tuned for a dark terminal.
 const COLORS = { green: '#3dcf6d', amber: '#f3b23c', purple: '#b58cff', red: '#ff5c61', gray: '#8e989f' } as const
 // Tools that wait on the person, not on the model.
@@ -31,11 +33,13 @@ let isFresh = false // a sign of life since the last tick
 const tools = new Map<string, { name: string; agentId?: string; at: number }>() // running tool calls, by call id
 const seen = new Map<string, number>() // each helper's last sign of life
 const freshHelpers = new Set<string>()
+let agents: AgentInfo[] = [] // every subagent and teammate of this session, as of the last tick
 let helpers: AgentInfo[] = [] // running or waiting helpers, as of the last tick
 let failed: { agent: AgentInfo; at: number } | null = null // a helper that failed since the person last wrote
 const known = new Set<string>() // failed helpers already shown
 let ended: Ended | null = null // how the main loop's last turn ended
 let background = 0 // background jobs still running when the main loop last stopped
+let sentTo: string | undefined // whom the main loop's turn last sent a message to, without SendMessage's " [ref]"
 let asking: { tool: string; agentId?: string; at: number } | null = null // a permission dialog waiting on the person
 let isOff = false
 let wasShown = false
@@ -48,10 +52,12 @@ function reset() {
   tools.clear()
   seen.clear()
   freshHelpers.clear()
+  agents = []
   helpers = []
   failed = null
   ended = null
   background = 0
+  sentTo = undefined
   asking = null
 }
 
@@ -71,7 +77,8 @@ function span(ms: number) {
 }
 
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-const named = (a: AgentInfo) => `helper “${a.description.length > 40 ? `${a.description.slice(0, 39)}…` : a.description}”`
+const clip = (s: string) => (s.length > 40 ? `${s.slice(0, 39)}…` : s)
+const named = (a: AgentInfo) => `helper “${clip(a.description)}”`
 
 // Whether a reply ends by promising more work. Only its last two sentences count, and not one that waits on the person.
 function promises(text: string) {
@@ -126,6 +133,15 @@ function look(now: number): Look | null {
   }
   if (!ended) return null
   if (background > 0) return { color: 'green', word: 'WAITING', text: `on ${count(background, 'background job')} · you can type · ${span(since(ended.at))}` }
+  // The turn messaged another Claude session, whose reply starts the next turn. A name or id one of this session's own
+  // agents carries is a helper or teammate, not another session, and the frame reads as it did before.
+  const peer = sentTo && !agents.some(a => sentTo === a.id || sentTo === a.name || sentTo === a.teammateId) ? clip(sentTo) : null
+  if (ended.reason === 'answer' && peer) {
+    const wait = since(ended.at)
+    if (wait < REPLY_MS) return { color: 'green', word: 'WAITING', text: `on a reply from ${peer} · you can type · ${span(wait)}` }
+
+    return { color: 'amber', word: 'WAITING', text: `no reply from ${peer} in ${span(wait)} · you can type` }
+  }
   if (ended.reason === 'answer' && promises(ended.text)) {
     return { color: 'amber', word: 'STOPPED', text: `said it would carry on, but nothing is running · ${span(since(ended.at))} ago · type “continue”` }
   }
@@ -145,6 +161,7 @@ async function tick($: EngineInterface) {
   if (asking) asking.at ||= now
   if (ended) ended.at ||= now
   const list = await $.agent.list().catch(() => [])
+  agents = list
   // Subagents and teammates alike; a teammate between turns is idle, so it drops out until a message wakes it.
   helpers = list.filter(a => !a.spawnedBy && (a.status === 'running' || a.status === 'waiting'))
   for (const a of helpers) if (!seen.has(a.id)) seen.set(a.id, now)
@@ -189,6 +206,7 @@ export const register: Register = on => {
       isRunning = true
       ended = null
       background = 0
+      sentTo = undefined
       asking = null
     }
 
@@ -210,7 +228,13 @@ export const register: Register = on => {
     tools.set(e.tool_use_id, { name: e.tool, agentId: e.agentId, at: 0 })
     alive(e.agentId)
     try {
-      return await next(e)
+      const done = await next(e)
+      // The main loop sent a message, and it went out (see look for whom it went to).
+      if (e.tool === 'SendMessage' && e.agentId === undefined && typeof e.to === 'string' && done.deny === undefined && !done.isError) {
+        sentTo = e.to.replace(/ \[[^\]]*\]$/, '')
+      }
+
+      return done
     } finally {
       tools.delete(e.tool_use_id)
       // The dialog closed with its loop's call.
