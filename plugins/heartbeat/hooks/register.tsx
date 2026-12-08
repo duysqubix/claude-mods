@@ -263,9 +263,12 @@ export const register: Register = on => {
 
   // The main loop stopped: what still runs in the background, the jobs it left. Claude Code lists a teammate there as
   // running even between turns, idle until a message wakes it, so a teammate counts as a helper (see tick), not a job.
+  // It also lists, until the session ends, the watcher it keeps on each artifact page the session published: a running
+  // monitor that waits for comments and never ends by itself, so a watcher is no job either.
   // ponytail: a job that ends without waking the session leaves the count stale until the next turn.
+  // ponytail: a watcher is known by Claude Code's own wording of it; should that change, watchers count again.
   on('classic.Stop', async ($, e, next) => {
-    background = (e.background_tasks ?? []).filter(t => t.type !== 'teammate').length
+    background = (e.background_tasks ?? []).filter(t => t.type !== 'teammate' && !t.description.startsWith('live updates for artifact ')).length
 
     return next(e)
   })

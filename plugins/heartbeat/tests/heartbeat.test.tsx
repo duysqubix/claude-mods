@@ -286,6 +286,29 @@ test('a teammate is a helper while it works and nothing between turns, never a b
   expect(await frame($)).toEqual({ text: '● WORKING  1 helper working · you can type · last sign of life 5m 00s ago', color: GREEN })
 })
 
+test('the watcher on a published artifact page is never a background job; a monitor job beside it is', async ($, on) => {
+  const clock = mock.clock(on)
+  engine(on)
+  await start($, clock)
+  // Claude Code lists the watcher it keeps on a page the session published as a running monitor until the session ends.
+  const watcher = { id: 'w1', type: 'monitor', status: 'running', description: 'live updates for artifact https://example.com/a/1 (auto-armed on publish)' }
+  await $.turn.complete({ ...END, answer: 'Published the page.' })
+  await $.classic.Stop({
+    stop_hook_active: false,
+    last_assistant_message: 'Published the page.',
+    background_tasks: [watcher, { id: 'b1', type: 'monitor', status: 'running', description: 'CI result', command: 'gh run watch' }],
+  })
+  await clock.advance(1_000)
+  expect(await frame($)).toEqual({ text: '● WAITING  on 1 background job · you can type · 0s', color: GREEN })
+
+  // The next turn ends with the monitor done and the watcher still listed.
+  await $.turn.start({ text: 'and now?', turnId: 't2' })
+  await $.turn.complete({ ...END, answer: 'Done.' })
+  await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'Done.', background_tasks: [watcher] })
+  await clock.advance(1_000)
+  expect(await frame($)).toEqual({ text: '● YOUR TURN  finished 0s ago · nothing running', color: GRAY })
+})
+
 test('a turn that ends after messaging another session waits on its reply, not STOPPED, and turns amber after an hour', async ($, on) => {
   const clock = mock.clock(on)
   const { release } = engine(on)
