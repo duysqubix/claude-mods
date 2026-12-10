@@ -15,6 +15,7 @@ type Report = {
   ahead: number // commits not pushed
   behind: number | null // commits to pull; null when the fetch failed, as offline
   missing: string[] // plugins settings.json turns on that are not installed
+  pinned: { list: string; fix: 'restart' | 'update' }[] // plugin lists settings.json pins to a version that this computer is off
 }
 
 let report: Report | null = null // null: no setup repo on this computer, or not checked yet
@@ -29,6 +30,7 @@ function offs(r: Report) {
   if (r.ahead) out.push(`${r.ahead} not pushed`)
   if (r.behind) out.push(`${r.behind} behind`)
   if (r.missing.length) out.push(`${plural(r.missing.length, 'plugin')} missing`)
+  if (r.pinned.length) out.push(`${plural(r.pinned.length, 'pinned plugin list')} off its version`)
 
   return out
 }
@@ -51,14 +53,34 @@ async function check($: EngineInterface, repo: string): Promise<Report | null> {
   // No upstream or no commit yet: nothing to count.
   const [ahead = 0, behind = 0] = counts?.exitCode === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : []
   const config = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${home}/.claude`
-  const enabled = (await json($, `${config}/settings.json`)).enabledPlugins ?? {}
+  const settings = await json($, `${config}/settings.json`)
+  const enabled = settings.enabledPlugins ?? {}
   const installed = (await json($, `${config}/plugins/installed_plugins.json`)).plugins ?? {}
+  const known = await json($, `${config}/plugins/known_marketplaces.json`)
+  // A list is pinned when settings.json gives its source a ref. Unpinned lists move on their own: setup.sh updates them.
+  const pinned: Report['pinned'] = []
+  for (const [list, declared] of Object.entries<any>(settings.extraKnownMarketplaces ?? {})) {
+    const ref = declared?.source?.ref
+    if (typeof ref !== 'string' || !ref) continue
+    // Claude Code fetches a list again when its settings source changed, as a session starts.
+    if (known[list]?.source?.ref !== ref) {
+      pinned.push({ list, fix: 'restart' })
+      continue
+    }
+    const offers = (await json($, `${config}/plugins/marketplaces/${list}/.claude-plugin/marketplace.json`)).plugins ?? []
+    const stale = offers.some((o: any) => {
+      const have = installed[`${o.name}@${list}`]
+      return enabled[`${o.name}@${list}`] === true && have?.length && !have.some((i: any) => i.version === o.version)
+    })
+    if (stale) pinned.push({ list, fix: 'update' })
+  }
 
   return {
     changes: status?.exitCode === 0 ? status.stdout.split('\n').filter(Boolean).length : 0,
     ahead,
     behind: fetched?.exitCode === 0 ? behind : null,
     missing: Object.keys(enabled).filter(name => enabled[name] === true && !(name in installed)),
+    pinned,
   }
 }
 
@@ -77,7 +99,7 @@ function advice(r: Report | null, repo: string) {
   if (off.length === 0) {
     return r.behind === null
       ? `In step with \`${repo}\` as far as this computer knows: the remote could not be reached to look for commits to pull.`
-      : `In step with \`${repo}\`: nothing to commit, push or pull, and no plugin missing.`
+      : `In step with \`${repo}\`: nothing to commit, push or pull, no plugin missing and no pinned plugin list off its version.`
   }
   const run = (args: string) => `git -C ${repo} ${args}`
   const fixes: string[] = []
@@ -88,8 +110,16 @@ function advice(r: Report | null, repo: string) {
     const say = r.changes ? `: read ${run('diff')} first, then put what you changed in place of ...` : ''
     fixes.push(`# send this computer's changes${say}\n${steps.map(run).join(' && ')}`)
   } else if (r.behind) fixes.push(`# take the changes from your other computers\n${run('pull --ff-only')}`)
+  for (const { list, fix } of r.pinned) {
+    fixes.push(
+      fix === 'restart'
+        ? `# ${list} is not on the version the setup pins yet: Claude Code fetches it again when a session starts\n# start a new Claude Code session, then run /reload-plugins in open ones`
+        : `# put ${list} back on the version the setup pins\nclaude plugin marketplace update ${list}\n# then run /reload-plugins in open sessions`,
+    )
+  }
   if (r.behind || r.missing.length) fixes.push(`# install what the setup lists\nsh ${repo}/setup.sh`)
-  const names = r.missing.length ? ` (${r.missing.join(', ')})` : ''
+  const named = [...r.missing, ...r.pinned.map(p => p.list)]
+  const names = named.length ? ` (${named.join(', ')})` : ''
   const offline = r.behind === null ? ' The remote could not be reached, so commits to pull are not counted.' : ''
 
   return `Out of step with \`${repo}\`: ${off.join(' · ')}${names}.${offline} To fix it, run in a shell:\n\n\`\`\`sh\n${fixes.join('\n')}\n\`\`\``

@@ -25,7 +25,7 @@
     {
       "name": "setup-check",
       "source": "./plugins/setup-check",
-      "description": "A line above the prompt when this computer is out of step with your setup repo: changes not committed or pushed, commits to pull, plugins not installed"
+      "description": "A line above the prompt when this computer is out of step with your setup repo: changes not committed or pushed, commits to pull, plugins not installed, plugin lists off the version the setup pins"
     }
   ]
 }

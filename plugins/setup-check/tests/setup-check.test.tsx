@@ -20,6 +20,10 @@ type World = {
   counts: string // git rev-list --left-right --count: not pushed, then to pull
   enabled: Record<string, boolean>
   installed: string[]
+  declared?: Record<string, { source: { ref?: string } }> // settings.json extraKnownMarketplaces
+  record?: Record<string, { source: { ref?: string } }> // plugins/known_marketplaces.json
+  offers?: Record<string, { name: string; version: string }[]> // each list's clone: marketplace.json
+  version?: string // the version installed of every installed plugin
 }
 const IN_STEP: World = {
   hasRepo: true,
@@ -44,10 +48,13 @@ const engine = (on: On, world: World, dir = REPO) => {
   on('command.register', () => ({ value: { command: 'setup-check' } }))
   on('fs.exists', (_, e) => ({ value: world.hasRepo && e.path === dir }))
   on('fs.read', (_, e) => {
-    if (e.path === `${HOME}/.claude/settings.json`) return { value: JSON.stringify({ enabledPlugins: world.enabled }) }
+    if (e.path === `${HOME}/.claude/settings.json`) return { value: JSON.stringify({ enabledPlugins: world.enabled, extraKnownMarketplaces: world.declared }) }
     if (e.path === `${HOME}/.claude/plugins/installed_plugins.json`) {
-      return { value: JSON.stringify({ version: 2, plugins: Object.fromEntries(world.installed.map(p => [p, []])) }) }
+      return { value: JSON.stringify({ version: 2, plugins: Object.fromEntries(world.installed.map(p => [p, [{ version: world.version }]])) }) }
     }
+    if (world.record && e.path === `${HOME}/.claude/plugins/known_marketplaces.json`) return { value: JSON.stringify(world.record) }
+    const list = /\/marketplaces\/([^/]+)\/\.claude-plugin\/marketplace\.json$/.exec(e.path)?.[1]
+    if (list && world.offers?.[list]) return { value: JSON.stringify({ plugins: world.offers[list] }) }
     throw new Error(`ENOENT: ${e.path}`)
   })
   on('process.run', (_, e) => {
@@ -91,7 +98,7 @@ test('in step, nothing shows; the check every 15 minutes shows what changed sinc
   await start($, clock)
   expect(runs).toEqual(['fetch --quiet', 'status --porcelain', 'rev-list --left-right --count HEAD...@{u}'])
   expect(await band($)).toBeUndefined()
-  expect(await command($)).toBe('In step with `~/.repos/ai-setup`: nothing to commit, push or pull, and no plugin missing.')
+  expect(await command($)).toBe('In step with `~/.repos/ai-setup`: nothing to commit, push or pull, no plugin missing and no pinned plugin list off its version.')
 
   world.counts = '0\t2\n'
   await clock.advance(15 * 60_000 - 1)
@@ -186,4 +193,78 @@ test('the repo path set in /config is the one checked', { options: { repo: '/srv
   expect(runs).toHaveLength(3)
   expect(await band($)).toEqual({ text: '● OUT OF STEP  2 not pushed · /setup-check', color: AMBER })
   expect(await command($)).toContain('git -C /srv/setup push')
+})
+
+// A list pinned to v15.17.0 whose plugin is installed at 15.17.0.
+const PINNED: World = {
+  ...IN_STEP,
+  enabled: { 'claude-mem@thedotmack': true },
+  installed: ['claude-mem@thedotmack'],
+  version: '15.17.0',
+  declared: { thedotmack: { source: { ref: 'v15.17.0' } } },
+  record: { thedotmack: { source: { ref: 'v15.17.0' } } },
+  offers: { thedotmack: [{ name: 'claude-mem', version: '15.17.0' }] },
+}
+
+test('a pinned list on its pin is quiet', async ($, on) => {
+  const { clock } = engine(on, PINNED)
+  await start($, clock)
+  expect(await band($)).toBeUndefined()
+})
+
+test('a pinned list whose record lacks the ref waits for a restart', async ($, on) => {
+  const { clock } = engine(on, { ...PINNED, record: { thedotmack: { source: {} } } })
+  await start($, clock)
+  expect(await band($)).toEqual({ text: '● OUT OF STEP  1 pinned plugin list off its version · /setup-check', color: AMBER })
+  expect(await command($)).toBe(
+    [
+      'Out of step with `~/.repos/ai-setup`: 1 pinned plugin list off its version (thedotmack). To fix it, run in a shell:',
+      '',
+      '```sh',
+      '# thedotmack is not on the version the setup pins yet: Claude Code fetches it again when a session starts',
+      '# start a new Claude Code session, then run /reload-plugins in open ones',
+      '```',
+    ].join('\n'),
+  )
+})
+
+test('a pinned list whose clone offers another version than the installed one needs an update', async ($, on) => {
+  const { clock } = engine(on, { ...PINNED, offers: { thedotmack: [{ name: 'claude-mem', version: '17.3.1' }] } })
+  await start($, clock)
+  expect(await band($)).toEqual({ text: '● OUT OF STEP  1 pinned plugin list off its version · /setup-check', color: AMBER })
+  expect(await command($)).toBe(
+    [
+      'Out of step with `~/.repos/ai-setup`: 1 pinned plugin list off its version (thedotmack). To fix it, run in a shell:',
+      '',
+      '```sh',
+      '# put thedotmack back on the version the setup pins',
+      'claude plugin marketplace update thedotmack',
+      '# then run /reload-plugins in open sessions',
+      '```',
+    ].join('\n'),
+  )
+})
+
+test('an unpinned list offering a newer version is quiet', async ($, on) => {
+  const { clock } = engine(on, {
+    ...PINNED,
+    declared: { thedotmack: { source: {} } },
+    record: undefined,
+    offers: { thedotmack: [{ name: 'claude-mem', version: '17.3.1' }] },
+  })
+  await start($, clock)
+  expect(await band($)).toBeUndefined()
+})
+
+test('a pinned list with no record at all and no clone file is off, without a crash', async ($, on) => {
+  // No record: restart. Record but no clone file: nothing to compare, quiet.
+  const { clock } = engine(on, { ...PINNED, record: undefined, offers: undefined })
+  await start($, clock)
+  expect(await band($)).toEqual({ text: '● OUT OF STEP  1 pinned plugin list off its version · /setup-check', color: AMBER })
+})
+
+test('a pinned list with a record but no clone file is quiet', async ($, on) => {
+  const { clock } = engine(on, { ...PINNED, offers: undefined })
+  await start($, clock)
+  expect(await band($)).toBeUndefined()
 })
