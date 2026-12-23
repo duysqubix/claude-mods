@@ -339,6 +339,38 @@ test('the reply’s turn ends the wait, and a later turn that messages nobody is
   expect(await frame($)).toEqual({ text: '● STOPPED  said it would carry on, but nothing is running · 0s ago · type “continue”', color: AMBER })
 })
 
+test('a reply sent to another session’s address shows the name its last message gave, never the address', async ($, on) => {
+  const clock = mock.clock(on)
+  const { release } = engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  // Another session's message as Claude Code hands it over, in a turn of its own or into a running one.
+  const hear = (from: string, name: string, turnId?: string) =>
+    $.prompt.submit({
+      text: `<cross-session-message from="${from}" from-name="${name}" from-mode="prompting">\nIs the GL view live?\n</cross-session-message>`,
+      wait: false,
+      origin: { kind: 'peer' },
+      turnId,
+    })
+  const waitsOn = async (to: string) => {
+    await send($, clock, release, to, 'Answered.')
+    return (await frame($))?.text
+  }
+  const here = 'uds:/run/user/1000/cc-socks/4242.sock'
+  const elsewhere = 'bridge:session_01AbCdEfGhIjKlMnOpQrStUv'
+  expect(await waitsOn(here)).toBe('● WAITING  on a reply from another session · you can type · 0s')
+
+  await hear(here, 'Release notes & email')
+  await hear(elsewhere, 'DWH Agent Main', 't1')
+  expect(await waitsOn(here)).toBe('● WAITING  on a reply from Release notes & email · you can type · 0s')
+  expect(await waitsOn(elsewhere)).toBe('● WAITING  on a reply from DWH Agent Main · you can type · 0s')
+  await clock.advance(3_600_000)
+  expect((await frame($))?.text).toBe('● WAITING  no reply from DWH Agent Main in 1h 00m · you can type')
+
+  // The other session was renamed since.
+  await hear(here, 'Release email')
+  expect(await waitsOn(here)).toBe('● WAITING  on a reply from Release email · you can type · 0s')
+})
+
 test('a message to a helper or teammate of this session is not a wait on another session', async ($, on) => {
   const clock = mock.clock(on)
   const { release } = engine(on, [

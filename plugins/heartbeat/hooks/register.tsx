@@ -21,6 +21,8 @@ const PROMISE =
   /\b(?:be right back|brb|one moment|give me a (?:moment|minute|sec)|hang tight|stand by|bear with me|working on (?:it|that)|(?:i(?:'|’)ll|i will|i(?:'|’)m going to|i am going to|let me)\s+(?:now\s+|go\s+|quickly\s+|then\s+|just\s+)?(?:grab|check|look|pull|fetch|run|dig|get|see|find|search|investigate|verify|try|start|continue|keep|kick|proceed|report|circle|come back|read|open|test|build|fix|write|update|go))\b/i
 // ...unless the sentence waits on the person: "say go and I'll start", "once you confirm, I'll run it".
 const WAITS = /\b(?:once|when|if|after|until) you\b|\b(?:say|tell me|confirm|reply|answer|pick|choose)\b/i
+// The header of another session's message: the address a reply goes to, and that session's name.
+const PEER = /<cross-session-message from="([^"]+)" from-name="([^"]+)"/g
 
 type Look = { color: keyof typeof COLORS; word: string; text: string }
 type Ended = { reason: string; at: number; text: string; error?: string }
@@ -41,6 +43,10 @@ let ended: Ended | null = null // how the main loop's last turn ended
 let background = 0 // background jobs still running when the main loop last stopped
 let sentTo: string | undefined // whom the main loop's turn last sent a message to, without SendMessage's " [ref]"
 let asking: { tool: string; agentId?: string; at: number } | null = null // a permission dialog waiting on the person
+// Other sessions' names, by the address their messages came from. An address keeps its name through a /clear.
+// shortcut: a reload or a restart forgets them, so a message sent before that session writes again waits on "another
+// session"; keep them in $.state if that shows up often.
+const peers = new Map<string, string>()
 let isOff = false
 let wasShown = false
 let ticker: Timer | null = null
@@ -79,6 +85,8 @@ function span(ms: number) {
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const clip = (s: string) => (s.length > 40 ? `${s.slice(0, 39)}…` : s)
 const named = (a: AgentInfo) => `helper “${clip(a.description)}”`
+// Another session as the person knows it: its name, never its address (uds:….sock on this computer, bridge:… elsewhere).
+const titled = (to: string) => clip(peers.get(to) ?? to.replace(/^(?:uds|bridge):.*/, 'another session'))
 
 // Whether a reply ends by promising more work. Only its last two sentences count, and not one that waits on the person.
 function promises(text: string) {
@@ -135,7 +143,7 @@ function look(now: number): Look | null {
   if (background > 0) return { color: 'green', word: 'WAITING', text: `on ${count(background, 'background job')} · you can type · ${span(since(ended.at))}` }
   // The turn messaged another Claude session, whose reply starts the next turn. A name or id one of this session's own
   // agents carries is a helper or teammate, not another session, and the frame reads as it did before.
-  const peer = sentTo && !agents.some(a => sentTo === a.id || sentTo === a.name || sentTo === a.teammateId) ? clip(sentTo) : null
+  const peer = sentTo && !agents.some(a => sentTo === a.id || sentTo === a.name || sentTo === a.teammateId) ? titled(sentTo) : null
   if (ended.reason === 'answer' && peer) {
     const wait = since(ended.at)
     if (wait < REPLY_MS) return { color: 'green', word: 'WAITING', text: `on a reply from ${peer} · you can type · ${span(wait)}` }
@@ -192,8 +200,10 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The person wrote: an earlier failure has been seen.
+  // The person wrote: an earlier failure has been seen. Another session's message comes this way too, in a turn of its
+  // own or into a running one.
   on('prompt.submit', async ($, e, next) => {
+    for (const [, from = '', name = ''] of e.text.matchAll(PEER)) peers.set(from, name)
     if (failed) known.add(failed.agent.id)
     failed = null
 

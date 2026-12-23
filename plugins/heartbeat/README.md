@@ -27,5 +27,6 @@ Nothing shows before the first turn. The frame only warns; it never types "conti
 
 - To see every tool start and end, heartbeat hooks every tool call. Claude Code then keeps a slow web fetch or web search in the foreground instead of moving it to the background.
 - While a permission prompt is open, Claude Code draws the prompt in the frame's place.
+- The wait on another session shows that session's name. Claude answers a session at an address (`uds:….sock` on this computer, `bridge:…` elsewhere), and heartbeat takes the name from the last message that came from there. Until one has come in since the mod loaded, the frame says "another session".
 - A message to one of Claude's own helpers or teammates is not a wait on another session: heartbeat tells them apart by the names and ids Claude Code lists for this session's agents.
 - WAITING counts the background jobs Claude Code listed when Claude last stopped. A job that ends without waking Claude, such as one a helper started, stays counted until Claude's next turn; any message clears it. A teammate waiting for a message is not a job, nor is the watcher Claude Code keeps on each artifact page the session published, which waits for comments until the session ends.
