@@ -1,8 +1,7 @@
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 // setup-check: a line above the prompt when this computer is out of step with the setup repo, the git clone that holds
-// a person's shared Claude Code setup. It only warns: /setup-check names the commands that fix it, and the person runs
-// them.
+// a person's shared Claude Code setup. The mod itself only checks: /setup-check has Claude fix what is off, in a turn.
 
 const EVERY_MS = 15 * 60_000
 const AMBER = '#f3b23c' // heartbeat's amber, tuned for a dark terminal
@@ -92,8 +91,8 @@ async function refresh($: EngineInterface, repo: string) {
   return report
 }
 
-// What /setup-check says: what is off, then the commands that fix it, in the order to run them.
-function advice(r: Report | null, repo: string) {
+// What /setup-check shows the person.
+function summary(r: Report | null, repo: string) {
   if (!r) return `No setup repo at \`${repo}\`, so there is nothing to check. Its path is under setup-check in /config.`
   const off = offs(r)
   if (off.length === 0) {
@@ -101,35 +100,68 @@ function advice(r: Report | null, repo: string) {
       ? `In step with \`${repo}\` as far as this computer knows: the remote could not be reached to look for commits to pull.`
       : `In step with \`${repo}\`: nothing to commit, push or pull, no plugin missing and no pinned plugin list off its version.`
   }
-  const run = (args: string) => `git -C ${repo} ${args}`
-  const fixes: string[] = []
-  if (r.changes || r.ahead) {
-    // With commits to pull too, the push waits for them: they go under this computer's commits first.
-    const steps = [...(r.changes ? ['add -A', 'commit -m "..."'] : []), ...(r.behind ? ['pull --rebase'] : []), 'push']
-    // Claude Code can write a computer's own values (a folder path) into shared settings: read the diff first.
-    const say = r.changes ? `: read ${run('diff')} first, then put what you changed in place of ...` : ''
-    fixes.push(`# send this computer's changes${say}\n${steps.map(run).join(' && ')}`)
-  } else if (r.behind) fixes.push(`# take the changes from your other computers\n${run('pull --ff-only')}`)
-  for (const { list, fix } of r.pinned) {
-    fixes.push(
-      fix === 'restart'
-        ? `# ${list} is not on the version the setup pins yet: Claude Code fetches it again when a session starts\n# start a new Claude Code session, then run /reload-plugins in open ones`
-        : `# put ${list} back on the version the setup pins\nclaude plugin marketplace update ${list}\n# then run /reload-plugins in open sessions`,
-    )
-  }
-  if (r.behind || r.missing.length) fixes.push(`# install what the setup lists\nsh ${repo}/setup.sh`)
   const named = [...r.missing, ...r.pinned.map(p => p.list)]
   const names = named.length ? ` (${named.join(', ')})` : ''
   const offline = r.behind === null ? ' The remote could not be reached, so commits to pull are not counted.' : ''
 
-  return `Out of step with \`${repo}\`: ${off.join(' · ')}${names}.${offline} To fix it, run in a shell:\n\n\`\`\`sh\n${fixes.join('\n')}\n\`\`\``
+  return `Out of step with \`${repo}\`: ${off.join(' · ')}${names}.${offline}`
+}
+
+// What Claude is asked to do about it: the steps that apply, in the order to take them.
+function task(r: Report, repo: string) {
+  const run = (args: string) => `\`git -C ${repo} ${args}\``
+  const steps: string[] = []
+  if (r.changes) {
+    // Claude Code can write a computer's own values (a folder path) into shared settings.
+    steps.push(
+      `Read ${run('status')} and ${run('diff')}, new files too. Commit what every computer should have, with a message that says what changed. Leave out, and tell me about, anything that looks like a key or password, holds only for this computer (such as a folder path), or looks like another session's unfinished work.`,
+    )
+  }
+  if (r.behind) {
+    steps.push(
+      r.changes || r.ahead
+        ? `Take the commits from my other computers under this one's: ${run('pull --rebase --autostash')}. If a conflict has no clear answer, run ${run('rebase --abort')} and ask me.`
+        : `Take the commits from my other computers: ${run('pull --ff-only')}.`,
+    )
+  }
+  if (r.changes || r.ahead) steps.push(`Send this computer's commits: ${run('push')}, or a pull request where the repo's README or AGENTS.md asks for one. Never force-push.`)
+  for (const { list, fix } of r.pinned) {
+    steps.push(
+      fix === 'restart'
+        ? `${list} is not on the version the setup pins yet. Claude Code fetches it again when a session starts, so tell me to start a new session, then run /reload-plugins in open ones.`
+        : `Put ${list} back on the version the setup pins: \`claude plugin marketplace update ${list}\`.`,
+    )
+  }
+  if (r.behind || r.missing.length) steps.push(`Install what the setup lists: \`sh ${repo}/setup.sh\`. It can take minutes, so run it in the background and read its output when it ends.`)
+  steps.push(`Check with ${run('status -sb')}, then tell me in a few lines what you committed, pulled and installed, and what is left for me, such as /reload-plugins in open sessions.`)
+
+  return [
+    summary(r, repo),
+    '',
+    'I typed /setup-check so that you fix this: that is my OK to commit, pull, push and install in this repo. Do the steps yourself, now, and do not hand me the commands:',
+    '',
+    ...steps.map((step, i) => `${i + 1}. ${step}`),
+  ].join('\n')
+}
+
+// Sends Claude the task as a turn of its own; a toast says why when it does not enter.
+async function ask($: EngineInterface, text: string) {
+  const send = async (consent?: string) => {
+    const { drop } = await $.prompt.submit({ text, consent })
+    if (drop !== undefined) $.ui.toast(`Claude was not asked to fix the setup: ${drop}`)
+  }
+  // Typed at this computer, the command backs the consent and the turn counts as the person's own. From elsewhere (a
+  // phone, claude -p) the engine takes no prompt while the command still runs: send it once the command has ended.
+  await send('Typed /setup-check').catch(() => {
+    $.clock.after(0, () => void send().catch(e => $.ui.toast(`Claude was not asked to fix the setup: ${e.message}`)))
+  })
 }
 
 export const register: Register = (on, options) => {
   const repo = String(options.repo)
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'setup-check', description: 'Say what is out of step with your setup repo, and the commands that fix it' })
+    await $.command.register({ name: 'setup-check', description: 'Have Claude fix what is out of step with your setup repo: commit, pull, push and install' })
     const started = await next(e)
     // Once the session has started, never holding it up: a fetch can take seconds.
     void refresh($, repo)
@@ -151,5 +183,18 @@ export const register: Register = (on, options) => {
     )
   })
 
-  on('command.run', { command: 'setup-check' }, async $ => ({ text: advice(await refresh($, repo), repo) }))
+  // A turn may have fixed what is off: the band should not wait for the next timed check to say so.
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+    if (e.agentId === undefined && report && offs(report).length) void refresh($, repo)
+
+    return done
+  })
+
+  on('command.run', { command: 'setup-check' }, async $ => {
+    const r = await refresh($, repo)
+    if (r && offs(r).length) await ask($, task(r, repo))
+
+    return { text: summary(r, repo) }
+  })
 }
